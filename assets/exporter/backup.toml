@@ -1,0 +1,11 @@
+output = "/Users/avonar/Documents/codex-web-logs"
+catalog_db = "/Users/avonar/.codex/sqlite/codex-dev.db"
+global_state = "/Users/avonar/.codex/.codex-global-state.json"
+codex_config = "/Users/avonar/.codex/config.toml"
+node = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node"
+plugin_root = "/Users/avonar/.codex/plugins/cache/openai-bundled/codex-app-tools"
+caller_thread_id = "01a17ea1-8683-77d2-a8dc-a7ab513a8f65"
+proxy = "http://192.168.3.3:8888"
+archive_check_seconds = 3600
+request_delay_seconds = 0.5
+request_timeout_seconds = 90
