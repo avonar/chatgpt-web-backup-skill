@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --no-project --script
+# /// script
+# requires-python = ">=3.13,<3.14"
+# dependencies = []
+# ///
 from pathlib import Path
 import sys
 

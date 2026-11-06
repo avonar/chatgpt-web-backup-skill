@@ -10,7 +10,7 @@ import time
 import tomllib
 
 from .mcp import BridgeError, ToolError, connect
-from .storage import Store, atomic_write, iso, json_text, timestamp, truncated
+from .storage import Store, VERSION_TOLERANCE, atomic_write, iso, json_text, timestamp, truncated
 
 LOG = logging.getLogger("codex-web-backup")
 CHAT_ID = re.compile(r"^[A-Za-z0-9-]{1,100}$")
@@ -137,10 +137,14 @@ def read_chat(client, record: dict, config: dict) -> dict:
 
 
 def merge_catalog(store: Store, records: list[dict]):
+    priority = {"desktop_known_id": 0, "desktop_catalog": 1, "archive_catalog": 2}
     for record in records:
         previous = store.state["catalog"].get(record["id"])
-        # A stale local snapshot must not supersede newer archive metadata.
-        if previous is None or record["updated_at"] >= previous["updated_at"]:
+        # On equal content versions the complete archive listing is authoritative.
+        # Equal-version updates within the same source still allow title changes.
+        if (previous is None or record["updated_at"] > previous["updated_at"] + VERSION_TOLERANCE
+                or (abs(record["updated_at"] - previous["updated_at"]) <= VERSION_TOLERANCE
+                    and priority.get(record["source"], 0) >= priority.get(previous["source"], 0))):
             store.state["catalog"][record["id"]] = record
 
 
@@ -214,6 +218,14 @@ def run(config: dict, *, dry_run=False, retry_failed=False, limit=None, force_ar
                 client = client_factory(config)
             if archive_due:
                 archives = read_archived(client, config)
+                archived_ids = {row["id"] for row in archives}
+                # A complete new listing can confirm unarchive; a stale SQL row
+                # with the same content time alone cannot.
+                for row in store.state["catalog"].values():
+                    if row.get("archived") and row["id"] not in archived_ids:
+                        row["archived"] = False
+                        row["source"] = "desktop_known_id"
+                merge_catalog(store, records)
                 merge_catalog(store, archives)
                 store.state["archive_checked_at"] = started
             store.checkpoint()
@@ -238,10 +250,9 @@ def run(config: dict, *, dry_run=False, retry_failed=False, limit=None, force_ar
                     else:
                         actual = document["data"]["thread"]
                         if record["source"] == "desktop_known_id":
-                            record = {**record, "title": actual.get("title") or record["title"],
-                                      "updated_at": timestamp(actual.get("updatedAt")) or record["updated_at"]}
-                            merge_catalog(store, [record])
-                        store.save(record, document)
+                            record = {**record, "title": actual.get("title") or record["title"]}
+                        saved = store.save(record, document)
+                        merge_catalog(store, [{**record, "updated_at": saved["updated_at"]}])
                         report["downloaded"] += 1
                         LOG.info("Saved %s (%d turns)", record["id"], len(document["data"]["turns"]))
                     consecutive_tool_errors = 0

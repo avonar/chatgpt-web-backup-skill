@@ -17,14 +17,17 @@ from .storage import atomic_write, json_text
 def enqueue(config: dict, *, retry_failed=False, limit=None) -> dict:
     private = Path(config["output"]) / ".backup"
     private.mkdir(parents=True, exist_ok=True, mode=0o700)
-    request = {"nonce": str(uuid.uuid4()), "requested_at": time.time()}
-    if retry_failed:
-        request["retry_failed"] = True
-    if limit is not None:
-        request["limit"] = limit
     with (private / "queue.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        atomic_write(private / "pending.json", json_text(request))
+        path = private / "pending.json"
+        request = json.loads(path.read_text()) if path.exists() else {}
+        request.update(nonce=str(uuid.uuid4()), requested_at=time.time())
+        if retry_failed:
+            request["retry_failed"] = True
+            request.pop("retry_after", None)  # An explicit retry may bypass backoff.
+        if limit is not None:
+            request["limit"] = limit  # Latest explicit limit wins; cron has none.
+        atomic_write(path, json_text(request))
     return {"queued": True, "requested_at": request["requested_at"]}
 
 

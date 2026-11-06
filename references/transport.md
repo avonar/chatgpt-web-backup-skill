@@ -10,34 +10,34 @@
 
 ## Запуск из действующей сессии Codex
 
-Используй имеющийся проект, предварительно проверь `backup.toml`, фактический `caller_thread_id`, установленный путь Node и прокси. Команды **для терминала инструмента Codex**:
+Используй runner из пакета скилла: в нём Python запускается через `uv`. Существующая установленная копия проекта может ещё содержать старый запуск через Homebrew. Предварительно проверь `backup.toml`, фактический `caller_thread_id`, установленный путь Node и прокси. Команды **для терминала инструмента Codex**, где `<skill-root>` — реальный путь к импортированному скиллу:
 
 ```bash
 "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node" \
-  /Users/avonar/petprojects/codex-web-backup/scripts/runner.mjs \
-  --config /Users/avonar/petprojects/codex-web-backup/backup.toml doctor
+  "<skill-root>/assets/exporter/scripts/runner.mjs" \
+  --config "$HOME/petprojects/codex-web-backup/backup.toml" doctor
 ```
 
 После успешной проверки запусти обработчик в этой же разрешённой среде:
 
 ```bash
 "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node" \
-  /Users/avonar/petprojects/codex-web-backup/scripts/runner.mjs \
-  --config /Users/avonar/petprojects/codex-web-backup/backup.toml serve
+  "<skill-root>/assets/exporter/scripts/runner.mjs" \
+  --config "$HOME/petprojects/codex-web-backup/backup.toml" serve
 ```
 
 Процесс должен продолжать работать; выход/перезапуск приложения может его завершить. Подтверди свежий heartbeat через `manage.py status`, затем сделай один запрос из Hermes и проверь новый отчёт. Автоматический старт этого обработчика после перезапуска приложения в подготовленной схеме не решён.
 
-Если проект утрачен, приложенная папка `assets/exporter` содержит исходники, конфигурацию и тесты. Можно использовать её напрямую в Codex: замени пути к `runner.mjs` и TOML в командах на пути внутри пакета. Не перезаписывай существующий проект снимком из пакета без проверки различий.
+Если проекта с конфигурацией нет, используй `--config "<skill-root>/assets/exporter/backup.toml"`, предварительно адаптировав пути внутри TOML. Приложенная папка `assets/exporter` содержит исходники, конфигурацию и тесты. Не перезаписывай существующий проект снимком из пакета без проверки различий.
 
-`runner.mjs` использует Python из `CODEX_BACKUP_PYTHON`, а по умолчанию `/opt/homebrew/opt/python@3.13/bin/python3.13`. Python выполняет локальную обработку; подписанный Node остаётся владельцем обращения к desktop-интерфейсу. `run`, вызванный без app-переменной `CODEX_APP_TOOLS_PIPE_PATH`, переключается в `enqueue`; проверяй JSON-ответ и не принимай такую постановку в очередь за выгрузку.
+`runner.mjs` по умолчанию выполняет `uv run --no-project --script <exporter>/backup.py ...`. Версию Python и отсутствие зависимостей задаёт inline metadata скрипта. При нестандартном PATH, например в автоматизации, задай `CODEX_BACKUP_UV` абсолютным путём к установленному `uv`; можно получить его через `command -v uv`. Явный `CODEX_BACKUP_PYTHON` сохраняется как необязательная ручная замена транспорта запуска, но для обычного использования не нужен. `uv` и Python выполняют локальную обработку; **подписанный Node остаётся владельцем обращения к desktop-интерфейсу**. Поэтому запускай Node напрямую из Codex, не оборачивай сам Node в `uv run` и не считай `uv` решением ancestry. `run`, вызванный без app-переменной `CODEX_APP_TOOLS_PIPE_PATH`, переключается в `enqueue`; проверяй JSON-ответ и не принимай такую постановку в очередь за выгрузку.
 
 ## Cron
 
 Сначала прочитай существующий crontab; не добавляй второй одинаковый бэкап. В существующей установке был создан запуск на 17-й минуте каждого часа. Он ставит локальное задание, которое требует работающего обработчика Codex. Это не независимая загрузка из cron. Команда Hermes для явной очереди при отсутствующем обработчике:
 
 ```bash
-python3 "<skill-root>/scripts/manage.py" request --queue-offline
+uv run --no-project --script "<skill-root>/scripts/manage.py" request --queue-offline
 ```
 
 Создание/изменение расписания не требуется для импорта скилла. При отдельном запросе на cron сохрани посторонние записи и явно укажи зависимость от обработчика. Не добавляй автозапуск через новый MCP, launchd или глобальные настройки как побочный эффект импорта.
@@ -47,7 +47,15 @@ python3 "<skill-root>/scripts/manage.py" request --queue-offline
 Из папки `assets/exporter`:
 
 ```bash
-python3 -m unittest discover -s tests -v
+uv run --no-project --python 3.13 python -m unittest discover -s tests -v
 ```
 
 Тесты используют временные файлы и поддельные ответы транспорта, проверяя инкрементальность, пагинацию, сохранность предыдущего бэкапа, прокси и очередь. Они не подтверждают сетевой доступ или полноту аккаунта.
+
+Из корня скилла также проверь контроллер и запуск через `uv`:
+
+```bash
+uv run --no-project --python 3.13 python -m unittest discover -s scripts/tests -v
+```
+
+Интеграционные тесты runtime работают offline с уже установленным uv-managed Python 3.13; при его отсутствии пропускаются. Они проверяют запуск из постороннего проекта, игнорирование чужого virtualenv и сохранение каналов Python ↔ Node на искусственном сервере, без подключения к реальному Codex-интерфейсу.

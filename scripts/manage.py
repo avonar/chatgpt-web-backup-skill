@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --no-project --script
+# /// script
+# requires-python = ">=3.13,<3.14"
+# dependencies = []
+# ///
 """Offline Hermes controller; never opens the protected desktop bridge."""
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ sys.path.insert(0, str(EXPORTER / "src"))
 from codex_web_backup.backup import config_from, run
 from codex_web_backup.service import enqueue
 
-LIVE_CONFIG = Path("/Users/avonar/petprojects/codex-web-backup/backup.toml")
+LIVE_CONFIG = Path.home() / "petprojects" / "codex-web-backup" / "backup.toml"
 
 
 def read_object(path: Path) -> dict:

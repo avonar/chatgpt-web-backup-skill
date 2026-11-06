@@ -128,10 +128,15 @@ class MCP:
 def connect(config: dict) -> MCP:
     candidates = socket_candidates()
     for pipe in candidates:
-        client = MCP(config, pipe)
+        client = None
         try:
+            client = MCP(config, pipe)
             client.initialize()
             return client
         except (BridgeError, OSError):
-            client.close()
+            if client is not None:
+                try:
+                    client.close()
+                except (BridgeError, OSError):
+                    pass  # Cleanup failure must not hide the next working socket.
     raise BridgeError("No usable desktop bridge. Open ChatGPT/Codex and sign in; the app must stay running")

@@ -2,7 +2,8 @@
 name = "codex-web-backup"
 version = "0.1.0"
 description = "Incremental ChatGPT web-chat backups through the signed desktop MCP bridge"
-requires-python = ">=3.11"
+requires-python = ">=3.13,<3.14"
+dependencies = []
 
 [tool.unittest]
 start-directory = "tests"

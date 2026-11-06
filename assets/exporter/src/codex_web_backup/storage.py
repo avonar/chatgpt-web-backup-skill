@@ -3,9 +3,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
+
+# The app/catalog may round the same source time differently below a millisecond.
+VERSION_TOLERANCE = 0.001
 
 
 def atomic_write(path: Path, text: str):
@@ -32,6 +36,16 @@ def timestamp(value) -> float:
     if isinstance(value, (int, float)):
         return float(value)
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+def content_version(document: dict) -> float:
+    value = document["data"]["thread"].get("updatedAt")
+    if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+        raise ValueError("Chat response has no valid updatedAt")
+    version = timestamp(value)
+    if not math.isfinite(version) or version <= 0:
+        raise ValueError("Chat response has no valid updatedAt")
+    return version
 
 
 def iso(value: float) -> str:
@@ -109,12 +123,23 @@ class Store:
 
     def ready(self, record: dict) -> bool:
         previous = self.state["chats"].get(record["id"])
-        return bool(previous and previous["updated_at"] >= record["updated_at"]
-                    and self.raw_path(record["id"]).exists()
-                    and (self.root / "chats" / (record["id"] + ".md")).exists())
+        if not previous or not self.raw_path(record["id"]).exists() or not (self.root / "chats" / (record["id"] + ".md")).exists():
+            return False
+        if "content_updated_at" not in previous:
+            # One local read for legacy copies. Old manifests used catalog time,
+            # which could overstate the version actually returned by read_thread.
+            try:
+                previous["content_updated_at"] = content_version(json.loads(self.raw_path(record["id"]).read_text()))
+            except (OSError, ValueError, TypeError, KeyError):
+                return False
+        return previous["content_updated_at"] + VERSION_TOLERANCE >= record["updated_at"]
 
     def save(self, record: dict, document: dict):
         # Validate/render before replacing either file. Manifest is committed last.
+        version = content_version(document)
+        if version + VERSION_TOLERANCE < record["updated_at"]:
+            raise ValueError("Chat response is older than the catalog; previous copy retained")
+        record = {**record, "updated_at": version, "content_updated_at": version}
         rendered = markdown(record, document)
         raw = json_text(document)
         digest = hashlib.sha256(raw.encode()).hexdigest()
@@ -126,13 +151,15 @@ class Store:
         self.state["chats"][record["id"]] = {**record, "sha256": digest}
         self.state["failures"].pop(record["id"], None)
         self.checkpoint()
+        return self.state["chats"][record["id"]]
 
     def refresh_metadata(self, record: dict):
         previous = self.state["chats"][record["id"]]
-        if any(previous.get(k) != record.get(k) for k in ("title", "archived", "project_id")):
+        if (any(previous.get(k) != record.get(k) for k in ("title", "archived", "project_id"))
+                or previous["updated_at"] != previous["content_updated_at"]):
             document = json.loads(self.raw_path(record["id"]).read_text())
             # Preserve the actual backed-up content version if a stale catalog is read.
-            self.save({**record, "updated_at": previous["updated_at"]}, document)
+            self.save({**record, "updated_at": previous["content_updated_at"]}, document)
 
     def index(self):
         records = sorted(self.state["chats"].values(), key=lambda r: r["updated_at"], reverse=True)

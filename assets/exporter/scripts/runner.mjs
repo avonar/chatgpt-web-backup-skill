@@ -3,13 +3,19 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 const project = fileURLToPath(new URL('../', import.meta.url));
-const python = process.env.CODEX_BACKUP_PYTHON || '/opt/homebrew/opt/python@3.13/bin/python3.13';
+// uv selects an isolated Python from backup.py's inline metadata. The signed
+// Node parent continues to own desktop IPC; uv is only the Python launcher.
+const python = process.env.CODEX_BACKUP_PYTHON;
+const executable = python || process.env.CODEX_BACKUP_UV || 'uv';
 const args = process.argv.slice(2);
 // Cron/ordinary terminals cannot open the protected desktop bridge. Queue locally.
 if (args.includes('run') && !process.env.CODEX_APP_TOOLS_PIPE_PATH) {
   args[args.indexOf('run')] = 'enqueue';
 }
-const child = spawn(python, [project + 'backup.py', ...args], {
+const pythonArgs = python
+  ? [project + 'backup.py', ...args]
+  : ['run', '--no-project', '--script', project + 'backup.py', ...args];
+const child = spawn(executable, pythonArgs, {
   env: { ...process.env, CODEX_BACKUP_REQUEST_FD: '3', CODEX_BACKUP_RESPONSE_FD: '4' },
   stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'],
 });
@@ -49,7 +55,10 @@ createInterface({ input: child.stdio[3] }).on('line', line => {
     }
   } catch { answer({ error: { code: -32000, message: 'Bridge protocol failed' } }); }
 });
-child.on('error', () => { process.exitCode = 1; });
+child.on('error', error => {
+  console.error(`Cannot start Python controller using ${executable}: ${error.message}`);
+  process.exitCode = 1;
+});
 child.on('exit', code => { server?.kill(); process.exitCode = code ?? 1; });
 process.on('SIGTERM', () => { server?.kill(); child.kill('SIGTERM'); });
 process.on('SIGINT', () => { server?.kill(); child.kill('SIGINT'); });

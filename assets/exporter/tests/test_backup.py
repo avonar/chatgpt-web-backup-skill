@@ -19,30 +19,32 @@ def record(chat="chat-a", updated=100):
             "archived": False, "project_id": None, "source": "desktop_catalog"}
 
 
-def page(chat="chat-a", turn="turn-a", text="whole answer", cursor=None, cut=False):
+def page(chat="chat-a", turn="turn-a", text="whole answer", cursor=None, cut=False, updated=100):
     item = {"type": "agentMessage", "id": "message-" + turn, "text": text}
     if cut:
         item["truncated"] = True
-    return {"thread": {"id": chat, "title": chat},
+    return {"thread": {"id": chat, "title": chat, "updatedAt": updated},
             "turns": [{"id": turn, "items": [item]}],
             "page": {"order": "newest_first", "hasMore": cursor is not None, "nextCursor": cursor},
             "attachments": []}
 
 
 class FakeClient:
-    def __init__(self, pages=None, archives=None):
+    def __init__(self, pages=None, archives=None, updated=100):
         self.calls = 0
         self.requests = []
         self.pages = pages or {}
         self.archives = archives
         self.closed = False
+        self.updated = updated
 
     def tool(self, name, arguments):
         self.calls += 1
         self.requests.append((name, arguments))
         if name == "list_archived_threads":
             return deepcopy(self.archives or {"threads": [], "nextCursor": None})
-        result = self.pages.get((arguments["threadId"], arguments.get("cursor")), page(arguments["threadId"]))
+        result = self.pages.get((arguments["threadId"], arguments.get("cursor")),
+                                page(arguments["threadId"], updated=self.updated))
         if isinstance(result, Exception):
             raise result
         return deepcopy(result)
@@ -87,7 +89,7 @@ class BackupTests(unittest.TestCase):
     def test_only_changed_chat_is_fetched(self):
         self.records = [record(), record("chat-b")]
         self.execute()
-        self.client = FakeClient()
+        self.client = FakeClient(updated=200)
         self.records[1]["updated_at"] = 200
         result = self.execute()
         reads = [args["threadId"] for name, args in self.client.requests if name == "read_thread"]
@@ -167,7 +169,7 @@ class BackupTests(unittest.TestCase):
     def test_version_history_retains_previous_raw_json(self):
         self.execute()
         self.records[0]["updated_at"] = 200
-        self.client = FakeClient({("chat-a", None): page(text="updated text")})
+        self.client = FakeClient({("chat-a", None): page(text="updated text", updated=200)})
         self.execute()
         versions = list((self.root / ".backup/versions/chat-a").glob("*.json"))
         self.assertEqual(len(versions), 2)
@@ -203,6 +205,118 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(result["downloaded"], 1)
         self.assertTrue((self.root / "chats/chat-b.md").exists())
         self.assertEqual(Store(self.root).state["failures"]["chat-a"]["kind"], "unavailable_chat")
+
+    def test_stale_body_never_replaces_good_copy_or_advances_version(self):
+        self.execute()
+        original = (self.root / "chats/chat-a.md").read_bytes()
+        self.records[0]["updated_at"] = 200
+        self.client = FakeClient(updated=100)
+        result = self.execute()
+        self.assertIn("error", result)
+        state = Store(self.root).state
+        self.assertEqual(state["chats"]["chat-a"]["updated_at"], 100)
+        self.assertEqual(state["failures"]["chat-a"]["updated_at"], 200)
+        self.assertEqual((self.root / "chats/chat-a.md").read_bytes(), original)
+        self.client = FakeClient(updated=200)
+        result = self.execute(retry_failed=True)
+        self.assertEqual(result["downloaded"], 1)
+        self.assertEqual(Store(self.root).state["chats"]["chat-a"]["updated_at"], 200)
+
+    def test_stale_initial_body_is_not_reported_as_saved(self):
+        self.records[0]["updated_at"] = 200
+        result = self.execute()
+        self.assertEqual(result["downloaded"], 0)
+        self.assertEqual(result["saved_chats"], 0)
+        self.assertFalse((self.root / "chats/chat-a.md").exists())
+
+    def test_newer_response_version_is_saved_and_does_not_refetch(self):
+        self.client = FakeClient(updated=200)
+        self.execute()
+        self.assertEqual(Store(self.root).state["chats"]["chat-a"]["updated_at"], 200)
+        count = self.factory_calls
+        self.execute()
+        self.assertEqual(self.factory_calls, count)
+
+    def test_missing_response_version_is_rejected(self):
+        response = page()
+        del response["thread"]["updatedAt"]
+        self.client = FakeClient({("chat-a", None): response})
+        result = self.execute()
+        self.assertIn("error", result)
+        self.assertEqual(result["saved_chats"], 0)
+
+    def test_submillisecond_rounding_does_not_refetch(self):
+        self.records[0]["updated_at"] = 100.0005
+        self.execute()
+        self.assertEqual(Store(self.root).state["chats"]["chat-a"]["updated_at"], 100)
+        count = self.factory_calls
+        self.execute()
+        self.assertEqual(self.factory_calls, count)
+
+    def test_legacy_overstated_manifest_is_repaired_from_body_not_trusted(self):
+        self.execute()
+        store = Store(self.root)
+        store.state["chats"]["chat-a"].pop("content_updated_at", None)
+        store.state["chats"]["chat-a"]["updated_at"] = 200
+        store.checkpoint()
+        self.records[0]["updated_at"] = 200
+        self.assertEqual(self.execute(dry_run=True)["to_download"], 1)
+        self.client = FakeClient(updated=200)
+        result = self.execute()
+        self.assertEqual(result["downloaded"], 1)
+        self.assertEqual(Store(self.root).state["chats"]["chat-a"]["content_updated_at"], 200)
+
+    def test_valid_legacy_backup_is_verified_locally_without_refetch(self):
+        self.execute()
+        store = Store(self.root)
+        store.state["chats"]["chat-a"].pop("content_updated_at", None)
+        store.checkpoint()
+        before = (self.root / "chats/chat-a.md").stat().st_mtime_ns
+        result = self.execute()
+        self.assertEqual(result["tool_calls"], 0)
+        self.assertEqual((self.root / "chats/chat-a.md").stat().st_mtime_ns, before)
+        self.assertEqual(Store(self.root).state["chats"]["chat-a"]["content_updated_at"], 100)
+
+    def test_archive_metadata_survives_stale_equal_date_local_catalog(self):
+        self.records[0]["updated_at"] = 100.0005  # Same source time rounded differently.
+        self.execute()
+        self.client = FakeClient(archives={"threads": [{"id": "chat-a", "kind": "chatgpt",
+                    "title": "Archived title", "updatedAt": 100}], "nextCursor": None})
+        self.execute(force_archives=True)
+        self.client = FakeClient()
+        result = self.execute()
+        saved = Store(self.root).state["chats"]["chat-a"]
+        self.assertTrue(saved["archived"])
+        self.assertEqual(saved["title"], "Archived title")
+        self.assertEqual(result["tool_calls"], 0)
+
+    def test_invalid_response_versions_are_rejected_before_commit(self):
+        for invalid in (False, float("nan"), float("inf"), -1, 0, {"timestamp": 100}):
+            with self.subTest(updatedAt=invalid):
+                response = page(updated=invalid)
+                self.client = FakeClient({("chat-a", None): response})
+                result = self.execute(retry_failed=True)
+                self.assertIn("error", result)
+                self.assertEqual(result["saved_chats"], 0)
+
+    def test_same_source_title_change_with_same_version_is_applied_locally(self):
+        self.execute()
+        self.records[0]["title"] = "New local title"
+        result = self.execute()
+        self.assertEqual(result["tool_calls"], 0)
+        self.assertIn("New local title", (self.root / "chats/chat-a.md").read_text())
+
+    def test_fresh_archive_batch_allows_unarchive_without_new_body(self):
+        self.execute()
+        self.client = FakeClient(archives={"threads": [{"id": "chat-a", "kind": "chatgpt",
+                    "title": "Archived title", "updatedAt": 100}], "nextCursor": None})
+        self.execute(force_archives=True)
+        self.client = FakeClient(archives={"threads": [], "nextCursor": None})
+        result = self.execute(force_archives=True)
+        saved = Store(self.root).state["chats"]["chat-a"]
+        self.assertFalse(saved["archived"])
+        self.assertEqual(saved["title"], self.records[0]["title"])
+        self.assertEqual([name for name, _ in self.client.requests], ["list_archived_threads"])
 
 
 if __name__ == "__main__":
